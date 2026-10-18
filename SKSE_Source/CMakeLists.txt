@@ -63,7 +63,10 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 )
 
 # Silence Microsoft STL deprecation warnings
-target_compile_definitions(${PROJECT_NAME} PRIVATE _SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING)
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+    _SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING
+    OSTIMHOTSWAP_BUILDING
+)
 
 # Workaround for MSBuild 17.14 bug: create props file to override ATL_KeyFile
 if(MSVC)

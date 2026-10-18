@@ -3,6 +3,8 @@
 #include "Utils/MessageBox.h"
 #include <SKSE/SKSE.h>
 
+bool g_ostimSupportsMigrateToScene = false;
+
 namespace {
     void SendNotification(const char* text) {
         auto* queue = RE::UIMessageQueue::GetSingleton();
@@ -14,9 +16,55 @@ namespace {
         data->text = text;
         queue->AddMessage(RE::InterfaceStrings::GetSingleton()->hudMenu, RE::UI_MESSAGE_TYPE::kUpdate, data);
     }
+
+    struct LegacySceneMigrateContext {
+        API*        api = nullptr;
+        std::string targetSceneID;
+        void (*userCallback)(int32_t, void*) = nullptr;
+        void*       userContext = nullptr;
+    };
+
+    void OnLegacySceneMigrateComplete(int32_t newThreadID, void* rawCtx) {
+        std::unique_ptr<LegacySceneMigrateContext> ctx(static_cast<LegacySceneMigrateContext*>(rawCtx));
+        if (ctx && newThreadID >= 0 && ctx->api && !ctx->targetSceneID.empty()) {
+            ctx->api->NavigateToSearchResult(static_cast<uint32_t>(newThreadID), ctx->targetSceneID.c_str());
+        }
+        if (ctx && ctx->userCallback) {
+            ctx->userCallback(newThreadID, ctx->userContext);
+        }
+    }
 }
 
 namespace HotSwap::ActorManagement {
+
+    int32_t migrateThreadCompat(uint32_t threadID, const uint32_t* actorFormIDs, uint32_t actorCount,
+                                const char* startingSceneID, API* api,
+                                void (*onComplete)(int32_t, void*), void* context,
+                                int startDelayMs) {
+        if (!api || !actorFormIDs || actorCount == 0) {
+            if (onComplete) onComplete(-1, context);
+            return -1;
+        }
+        const bool hasExplicitScene = (startingSceneID && startingSceneID[0] != '\0');
+        if (!hasExplicitScene) {
+            return api->MigrateThread(threadID, actorFormIDs, actorCount, onComplete, context, startDelayMs);
+        }
+        if (g_ostimSupportsMigrateToScene) {
+            return api->MigrateThreadToScene(threadID, actorFormIDs, actorCount, startingSceneID, onComplete, context, startDelayMs);
+        }
+        // Legacy OStim API v1 fallback: never touch vtable slot 32; migrate via v1 and warp on completion.
+        SKSE::log::info("migrateThreadCompat: OStim API v1 detected — migrating thread {} then navigating to '{}'",
+                        threadID, startingSceneID);
+        if (onComplete) {
+            auto* legacyCtx = new LegacySceneMigrateContext{api, startingSceneID, onComplete, context};
+            return api->MigrateThread(threadID, actorFormIDs, actorCount, &OnLegacySceneMigrateComplete, legacyCtx, startDelayMs);
+        }
+        int32_t newID = api->MigrateThread(threadID, actorFormIDs, actorCount, nullptr, nullptr, startDelayMs);
+        if (newID >= 0) {
+            api->NavigateToSearchResult(static_cast<uint32_t>(newID), startingSceneID);
+        }
+        return newID;
+    }
 
     // ---- Validation ----
 
@@ -53,9 +101,63 @@ namespace HotSwap::ActorManagement {
         return compatible;
     }
 
+    std::vector<RE::Actor*> getAddableActors(uint32_t threadID, float radius, API* api) {
+        std::vector<RE::Actor*> candidates;
+        if (!api) return candidates;
+
+        if (radius <= 0.f) {
+            radius = 2000.f;
+        }
+
+        // Resolve center actor: thread's first actor if possible, fallback to PlayerCharacter
+        RE::Actor* centerActor = nullptr;
+        OstimNG_API::Thread::ActorData buf[kMaxActors];
+        uint32_t count = api->GetActors(threadID, buf, kMaxActors);
+        if (count > 0 && buf[0].formID != 0) {
+            centerActor = RE::TESForm::LookupByID<RE::Actor>(buf[0].formID);
+        }
+        if (!centerActor) {
+            centerActor = RE::PlayerCharacter::GetSingleton();
+        }
+        if (!centerActor) return candidates;
+
+        const auto centerPos = centerActor->GetPosition();
+
+        // Also check the player if this is an NPC thread so the player can join via UI
+        if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+            if (player != centerActor && player->GetPosition().GetDistance(centerPos) <= radius) {
+                if (canAddActor(threadID, player, api)) {
+                    candidates.push_back(player);
+                }
+            }
+        }
+
+        if (auto* processLists = RE::ProcessLists::GetSingleton()) {
+            processLists->ForEachHighActor([&](RE::Actor* a) {
+                if (a && !a->IsPlayerRef() && !a->IsDead() && a->GetPosition().GetDistance(centerPos) <= radius) {
+                    if (canAddActor(threadID, a, api)) {
+                        candidates.push_back(a);
+                    }
+                }
+                return RE::BSContainer::ForEachResult::kContinue;
+            });
+        }
+
+        // Sort candidates by distance from centerActor
+        std::sort(candidates.begin(), candidates.end(), [&](RE::Actor* a, RE::Actor* b) {
+            return a->GetPosition().GetDistance(centerPos) < b->GetPosition().GetDistance(centerPos);
+        });
+
+        SKSE::log::debug("getAddableActors: found {} candidate(s) within radius {} for thread {}",
+                         candidates.size(), radius, threadID);
+        return candidates;
+    }
+
     int32_t addActorToThread(uint32_t threadID, RE::Actor* actor, API* api,
-                             void (*onComplete)(int32_t, void*), void* context) {
-        SKSE::log::debug("addActorToThread: threadID={} actor={:X}", threadID, actor ? actor->GetFormID() : 0);
+                             void (*onComplete)(int32_t, void*), void* context,
+                             const char* startingSceneID) {
+        SKSE::log::debug("addActorToThread: threadID={} actor={:X} startingScene='{}'",
+                         threadID, actor ? actor->GetFormID() : 0, startingSceneID ? startingSceneID : "");
         if (!canAddActor(threadID, actor, api)) {
             SKSE::log::warn("addActorToThread: validation failed for actor {:X} in thread {}",
                 actor ? actor->GetFormID() : 0, threadID);
@@ -70,14 +172,17 @@ namespace HotSwap::ActorManagement {
         for (uint32_t i = 0; i < count; i++) ids[i] = buf[i].formID;
         ids[count] = actor->GetFormID();
 
-        int32_t result = api->MigrateThread(threadID, ids, count + 1, onComplete, context, HotSwap::Settings::GetSingleton()->GetMigrationDelayMs());
+        int delay = HotSwap::Settings::GetSingleton()->GetMigrationDelayMs();
+        int32_t result = migrateThreadCompat(threadID, ids, count + 1, startingSceneID, api, onComplete, context, delay);
         SKSE::log::debug("addActorToThread: MigrateThread returned {}", result);
         return result;
     }
 
     int32_t addActorsToThread(uint32_t threadID, const std::vector<RE::Actor*>& actors, API* api,
-                              void (*onComplete)(int32_t, void*), void* context) {
-        SKSE::log::debug("addActorsToThread: threadID={} actorCount={}", threadID, actors.size());
+                              void (*onComplete)(int32_t, void*), void* context,
+                              const char* startingSceneID) {
+        SKSE::log::debug("addActorsToThread: threadID={} actorCount={} startingScene='{}'",
+                         threadID, actors.size(), startingSceneID ? startingSceneID : "");
         if (actors.empty()) {
             SKSE::log::warn("addActorsToThread: empty actor list");
             if (onComplete) onComplete(-1, context);
@@ -105,7 +210,8 @@ namespace HotSwap::ActorManagement {
             ids[newCount++] = actor->GetFormID();
         }
 
-        int32_t result = api->MigrateThread(threadID, ids, newCount, onComplete, context, HotSwap::Settings::GetSingleton()->GetMigrationDelayMs());
+        int delay = HotSwap::Settings::GetSingleton()->GetMigrationDelayMs();
+        int32_t result = migrateThreadCompat(threadID, ids, newCount, startingSceneID, api, onComplete, context, delay);
         SKSE::log::debug("addActorsToThread: MigrateThread returned {}", result);
         return result;
     }

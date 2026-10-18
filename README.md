@@ -127,3 +127,13 @@ endif
 ```
 
 ---
+
+## License & Permissions 📜⚖️
+
+**Copyright © 2025–2026 tetherball88. All Rights Reserved** *(Source-Available — see [LICENSE](LICENSE) for full terms).*
+
+- ✅ **Contributions Welcome:** You are welcome and encouraged to fork this repository on GitHub, inspect the code, and submit **Pull Requests** or bug reports.
+- ✅ **Patches & Third-Party Integrations:** You may freely create and publish compatibility patches, JSON/INI configs, and add-on mods that require the official OStim Hot Swap release as a dependency. The public interop files (`SKSE_Source/src/OStimHotSwap_PublicAPI.h` and `Scripts/Source/OStimHotSwap.psc`) are explicitly provided under the **MIT License** so third-party mods can compile against them freely.
+- ✅ **Translations:** Community translations may be published as standalone translation patches that require the original OStim Hot Swap mod and credit the original page.
+- ❌ **No Standalone Redistribution or Re-uploading:** You may **not** copy, repackage, re-upload, or publish OStim Hot Swap (or modified standalone forks of its DLL or scripts) as your own mod on Nexus Mods or any other platform without explicit written permission from the author.
+

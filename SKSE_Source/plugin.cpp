@@ -199,11 +199,25 @@ SKSEPluginLoad(const LoadInterface* skse) {
 
                     case SKSE::MessagingInterface::kDataLoaded: {
                         SKSE::log::info("Data loaded successfully.");
+                        const auto pluginVer = SKSE::PluginDeclaration::GetSingleton()->GetVersion();
                         g_ostimAPI = OstimNG_API::Thread::GetAPI(
                             "OStimHotSwap",
-                            SKSE::PluginDeclaration::GetSingleton()->GetVersion());
+                            pluginVer,
+                            OstimNG_API::Thread::InterfaceVersion::V2);
                         if (g_ostimAPI) {
-                            SKSE::log::info("OStim API connected successfully");
+                            g_ostimSupportsMigrateToScene = true;
+                            SKSE::log::info("OStim API v2 connected successfully (MigrateThreadToScene supported)");
+                        } else {
+                            g_ostimAPI = OstimNG_API::Thread::GetAPI(
+                                "OStimHotSwap",
+                                pluginVer,
+                                OstimNG_API::Thread::InterfaceVersion::V1);
+                            g_ostimSupportsMigrateToScene = false;
+                            if (g_ostimAPI) {
+                                SKSE::log::info("OStim API v1 connected (legacy OStim.dll — using post-migration scene warp fallback)");
+                            }
+                        }
+                        if (g_ostimAPI) {
                             RE::BSInputDeviceManager::GetSingleton()->AddEventSink(SceneJoinInputSink::GetSingleton());
                             SKSE::log::info("Scene join input sink registered");
                         } else {
@@ -226,3 +240,206 @@ SKSEPluginLoad(const LoadInterface* skse) {
 
     return true;
 }
+
+// =============================================================================
+// Public API exports
+// =============================================================================
+
+#include "src/OStimHotSwap_PublicAPI.h"
+
+extern "C" __declspec(dllexport)
+bool OHSCanAddActor(uint32_t threadID, uint32_t actorFormID) {
+    if (!g_ostimAPI || actorFormID == 0) return false;
+    auto* actor = RE::TESForm::LookupByID<RE::Actor>(actorFormID);
+    if (!actor) return false;
+    return HotSwap::ActorManagement::canAddActor(threadID, actor, g_ostimAPI);
+}
+
+extern "C" __declspec(dllexport)
+bool OHSCanRemoveActor(uint32_t threadID, uint32_t position) {
+    if (!g_ostimAPI) return false;
+    return HotSwap::ActorManagement::canRemoveActor(threadID, position, g_ostimAPI);
+}
+
+extern "C" __declspec(dllexport)
+bool OHSCanSwapActors(uint32_t threadID, uint32_t posA, uint32_t posB) {
+    if (!g_ostimAPI) return false;
+    return HotSwap::ActorManagement::canSwapActors(threadID, posA, posB, g_ostimAPI);
+}
+
+extern "C" __declspec(dllexport)
+int32_t OHSAddActorToThread(uint32_t threadID, uint32_t actorFormID,
+                            OHSMigrationCallback onComplete, void* context) {
+    if (!g_ostimAPI || actorFormID == 0) {
+        if (onComplete) onComplete(-1, context);
+        return -1;
+    }
+    auto* actor = RE::TESForm::LookupByID<RE::Actor>(actorFormID);
+    if (!actor) {
+        if (onComplete) onComplete(-1, context);
+        return -1;
+    }
+    return HotSwap::ActorManagement::addActorToThread(threadID, actor, g_ostimAPI, onComplete, context);
+}
+
+extern "C" __declspec(dllexport)
+int32_t OHSAddActorsToThread(uint32_t threadID, const uint32_t* actorFormIDs, uint32_t actorCount,
+                             OHSMigrationCallback onComplete, void* context) {
+    if (!g_ostimAPI || !actorFormIDs || actorCount == 0) {
+        if (onComplete) onComplete(-1, context);
+        return -1;
+    }
+    std::vector<RE::Actor*> actors;
+    actors.reserve(actorCount);
+    for (uint32_t i = 0; i < actorCount; ++i) {
+        auto* actor = RE::TESForm::LookupByID<RE::Actor>(actorFormIDs[i]);
+        if (!actor) {
+            if (onComplete) onComplete(-1, context);
+            return -1;
+        }
+        actors.push_back(actor);
+    }
+    return HotSwap::ActorManagement::addActorsToThread(threadID, actors, g_ostimAPI, onComplete, context);
+}
+
+extern "C" __declspec(dllexport)
+int32_t OHSRemoveActorFromThread(uint32_t threadID, uint32_t position,
+                                 OHSMigrationCallback onComplete, void* context) {
+    if (!g_ostimAPI) {
+        if (onComplete) onComplete(-1, context);
+        return -1;
+    }
+    return HotSwap::ActorManagement::removeActorFromThread(threadID, position, g_ostimAPI, onComplete, context);
+}
+
+extern "C" __declspec(dllexport)
+int32_t OHSRemoveActorsFromThread(uint32_t threadID, const uint32_t* positions, uint32_t positionCount,
+                                  OHSMigrationCallback onComplete, void* context) {
+    if (!g_ostimAPI || !positions || positionCount == 0) {
+        if (onComplete) onComplete(-1, context);
+        return -1;
+    }
+    std::vector<uint32_t> posVec(positions, positions + positionCount);
+    return HotSwap::ActorManagement::removeActorsFromThread(threadID, posVec, g_ostimAPI, onComplete, context);
+}
+
+extern "C" __declspec(dllexport)
+int32_t OHSSwapActors(uint32_t threadID, uint32_t posA, uint32_t posB,
+                      OHSMigrationCallback onComplete, void* context) {
+    if (!g_ostimAPI) {
+        if (onComplete) onComplete(-1, context);
+        return -1;
+    }
+    return HotSwap::ActorManagement::swapActors(threadID, posA, posB, g_ostimAPI, onComplete, context);
+}
+
+extern "C" __declspec(dllexport)
+uint32_t OHSGetSwapPartners(uint32_t threadID, uint32_t actorFormID,
+                            uint32_t* outPositions, uint32_t maxPositions) {
+    if (!g_ostimAPI || actorFormID == 0) return 0;
+    auto* actor = RE::TESForm::LookupByID<RE::Actor>(actorFormID);
+    if (!actor) return 0;
+    auto partners = HotSwap::ActorManagement::getSwapPartners(threadID, actor, g_ostimAPI);
+    if (!outPositions || maxPositions == 0) {
+        return static_cast<uint32_t>(partners.size());
+    }
+    uint32_t count = (std::min)(static_cast<uint32_t>(partners.size()), maxPositions);
+    for (uint32_t i = 0; i < count; ++i) {
+        outPositions[i] = partners[i];
+    }
+    return count;
+}
+
+extern "C" __declspec(dllexport)
+uint32_t OHSGetAddableActors(uint32_t threadID, float radius,
+                             uint32_t* outActorFormIDs, uint32_t maxActors) {
+    if (!g_ostimAPI) return 0;
+    auto candidates = HotSwap::ActorManagement::getAddableActors(threadID, radius, g_ostimAPI);
+    if (!outActorFormIDs || maxActors == 0) {
+        return static_cast<uint32_t>(candidates.size());
+    }
+    uint32_t count = (std::min)(static_cast<uint32_t>(candidates.size()), maxActors);
+    for (uint32_t i = 0; i < count; ++i) {
+        outActorFormIDs[i] = candidates[i]->GetFormID();
+    }
+    return count;
+}
+
+extern "C" __declspec(dllexport)
+int32_t OHSMigrateThread(uint32_t threadID, const uint32_t* actorFormIDs, uint32_t actorCount,
+                         OHSMigrationCallback onComplete, void* context) {
+    if (!g_ostimAPI || !actorFormIDs || actorCount == 0 || actorCount > HotSwap::ActorManagement::kMaxActors) {
+        if (onComplete) onComplete(-1, context);
+        return -1;
+    }
+    int startDelayMs = HotSwap::Settings::GetSingleton()->GetMigrationDelayMs();
+    return g_ostimAPI->MigrateThread(threadID, actorFormIDs, actorCount, onComplete, context, startDelayMs);
+}
+
+extern "C" __declspec(dllexport)
+int32_t OHSAddActorToThreadEx(uint32_t threadID, uint32_t actorFormID, const char* startingSceneID,
+                              OHSMigrationCallback onComplete, void* context) {
+    if (!g_ostimAPI || actorFormID == 0) {
+        if (onComplete) onComplete(-1, context);
+        return -1;
+    }
+    auto* actor = RE::TESForm::LookupByID<RE::Actor>(actorFormID);
+    if (!actor) {
+        if (onComplete) onComplete(-1, context);
+        return -1;
+    }
+    return HotSwap::ActorManagement::addActorToThread(threadID, actor, g_ostimAPI, onComplete, context, startingSceneID);
+}
+
+extern "C" __declspec(dllexport)
+int32_t OHSAddActorsToThreadEx(uint32_t threadID, const uint32_t* actorFormIDs, uint32_t actorCount,
+                               const char* startingSceneID,
+                               OHSMigrationCallback onComplete, void* context) {
+    if (!g_ostimAPI || !actorFormIDs || actorCount == 0) {
+        if (onComplete) onComplete(-1, context);
+        return -1;
+    }
+    std::vector<RE::Actor*> actors;
+    actors.reserve(actorCount);
+    for (uint32_t i = 0; i < actorCount; ++i) {
+        auto* actor = RE::TESForm::LookupByID<RE::Actor>(actorFormIDs[i]);
+        if (!actor) {
+            if (onComplete) onComplete(-1, context);
+            return -1;
+        }
+        actors.push_back(actor);
+    }
+    return HotSwap::ActorManagement::addActorsToThread(threadID, actors, g_ostimAPI, onComplete, context, startingSceneID);
+}
+
+extern "C" __declspec(dllexport)
+int32_t OHSMigrateThreadToScene(uint32_t threadID, const uint32_t* actorFormIDs, uint32_t actorCount,
+                                const char* startingSceneID,
+                                OHSMigrationCallback onComplete, void* context) {
+    if (!g_ostimAPI || !actorFormIDs || actorCount == 0 || actorCount > HotSwap::ActorManagement::kMaxActors) {
+        if (onComplete) onComplete(-1, context);
+        return -1;
+    }
+    int startDelayMs = HotSwap::Settings::GetSingleton()->GetMigrationDelayMs();
+    return HotSwap::ActorManagement::migrateThreadCompat(
+        threadID, actorFormIDs, actorCount, startingSceneID, g_ostimAPI, onComplete, context, startDelayMs);
+}
+
+extern "C" __declspec(dllexport)
+void OHSAddActorWithUI(uint32_t threadID) {
+    if (!g_ostimAPI) return;
+    HotSwap::ActorManagement::addActorWithUI(threadID, g_ostimAPI);
+}
+
+extern "C" __declspec(dllexport)
+void OHSRemoveActorWithUI(uint32_t threadID) {
+    if (!g_ostimAPI) return;
+    HotSwap::ActorManagement::removeActorWithUI(threadID, g_ostimAPI);
+}
+
+extern "C" __declspec(dllexport)
+void OHSSwapActorsWithUI(uint32_t threadID) {
+    if (!g_ostimAPI) return;
+    HotSwap::ActorManagement::swapActorsWithUI(threadID, g_ostimAPI);
+}
+

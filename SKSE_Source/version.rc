@@ -20,7 +20,7 @@ BEGIN
 			VALUE "FileDescription", "OStimHotSwap"
 			VALUE "FileVersion", "0.0.1.0"
 			VALUE "InternalName", "OStimHotSwap"
-			VALUE "LegalCopyright", "MIT License"
+			VALUE "LegalCopyright", "Copyright (c) tetherball88. All Rights Reserved."
 			VALUE "ProductName", "OStimHotSwap"
 			VALUE "ProductVersion", "0.0.1.0"
 		END
