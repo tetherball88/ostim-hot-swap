@@ -110,7 +110,7 @@ namespace {
 
                 // Get thread ID via OActor.GetThreadID papyrus native
                 const auto skyrimVM = RE::SkyrimVM::GetSingleton();
-                auto vm = skyrimVM ? skyrimVM->GetVMRuntimeData().impl : nullptr;
+                auto vm = skyrimVM ? skyrimVM->GetImpl() : nullptr;
                 if (!vm) continue;
 
                 RE::Actor* capturedActor = targetActor;

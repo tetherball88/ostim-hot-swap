@@ -44,7 +44,7 @@ namespace HotSwap::Utils {
         RE::TESDataHandler* handler = RE::TESDataHandler::GetSingleton();
         if (handler && handler->GetLoadedModIndex("UIExtensions.esp")) {
             const auto skyrimVM = RE::SkyrimVM::GetSingleton();
-            auto vm = skyrimVM ? skyrimVM->GetVMRuntimeData().impl : nullptr;
+            auto vm = skyrimVM ? skyrimVM->GetImpl() : nullptr;
             if (vm) {
                 RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> functor(
                     new UIExtCallbackFunctor(std::move(callback)));
